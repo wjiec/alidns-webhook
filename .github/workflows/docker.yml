@@ -17,13 +17,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - id: meta
-        name: Extract metadata
+      - name: Docker Hub metadata
+        id: hub
         uses: docker/metadata-action@v6
         with:
-          images: |
-            ${{ github.repository }}
-            registry.cn-hangzhou.aliyuncs.com/wjiec/alidns-webhook
+          images: ${{ github.repository }}
+          sep-tags: ','
+
+      - name: Aliyun metadata
+        id: aliyun
+        uses: docker/metadata-action@v6
+        with:
+          images: registry.cn-hangzhou.aliyuncs.com/wjiec/alidns-webhook
+          sep-tags: ','
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -49,10 +55,12 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
-          push: true
           platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: ${{ steps.hub.outputs.labels }}
+          # Aliyun requires the legacy attestation format. Global tags would override both exporters' names.
+          outputs: |
+            type=image,"name=${{ steps.hub.outputs.tags }}",push=true
+            type=image,"name=${{ steps.aliyun.outputs.tags }}",push=true,oci-artifact=false
 
   charts:
     needs: docker
