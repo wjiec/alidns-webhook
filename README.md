@@ -12,33 +12,40 @@ alidns-webhook is a generic ACME solver for [cert-manager](https://github.com/ce
 ### Quick start
 
 The solver needs `alidns:DescribeDomainRecords`, `alidns:AddDomainRecord` and
-`alidns:DeleteDomainRecord` for challenge records. If you use a custom RAM
-policy, check the single-record delete permission before upgrading. The solver
-no longer uses `UpdateDomainRecord` or `DeleteSubDomainRecords`.
+`alidns:DeleteDomainRecord` for challenge records.
 
-This tutorial will detail how to configure and install the webhook to your cluster with alidns.
-
+**Upgrading to v1.1.0?** If you use a custom RAM policy, grant
+`alidns:DeleteDomainRecord` before upgrading. The solver now removes only
+the TXT value for the current challenge and no longer uses
+`UpdateDomainRecord` or `DeleteSubDomainRecords`.
 
 #### Install webhook
 
-Before installing this webhook, make sure you have `cert-manager` installed correctly.
-If you haven't installed it yet, you can get the installation instructions from the [cert-manager documentation][1].
+Install [cert-manager][1] first. Choose one of the two Helm commands below.
+Replace `acme.yourcompany.com` with the group name you will use in your issuer.
 
-If you have Helm, you can deploy the alidns-webhook with the following command:
+##### Helm repository
+
 ```bash
 helm upgrade --install alidns-webhook alidns-webhook \
     --repo https://wjiec.github.io/alidns-webhook \
     --namespace cert-manager --create-namespace \
     --set groupName=acme.yourcompany.com
-
-# Note: If you installed cert-manager via bitnami charts, you need to add the additional
-#   `--set certManager.serviceAccountName=cert-manager-controller`
-# parameter to specify the ServiceAccount to use.
 ```
 
-It will install the alidns-webhook in the cert-manager namespace, creating that namespace if it doesn't already exist.
+##### OCI registry (GitHub Container Registry)
 
-##### Aliyun registry
+```bash
+helm upgrade --install alidns-webhook oci://ghcr.io/wjiec/charts/alidns-webhook \
+    --namespace cert-manager --create-namespace \
+    --set groupName=acme.yourcompany.com
+```
+
+To install v1.1.0, add `--version 1.1.0` to either command.
+If you installed cert-manager using the Bitnami chart, also add
+`--set certManager.serviceAccountName=cert-manager-controller`.
+
+##### Aliyun image registry
 
 If you can't get the image directly through DockerHub, you can use Aliyun's image repository
 by adding the following parameter to the installation command:
@@ -47,7 +54,7 @@ by adding the following parameter to the installation command:
 ```
 
 
-#### Configure a issuer
+#### Configure an issuer
 
 Create this definition locally and update the email address and groupName to your own. Please see more details in [cert-manager configuration][2].
 
@@ -150,15 +157,14 @@ spec:
 Then we can refer to that secrets(`secretName`) in Ingress.
 
 
-### Supported Versions table
+### Kubernetes compatibility
 
-The following table lists the correspondences between alidns-webhook and k8s versions.
-
-| Alidns-Webhook version | k8s supported version              | Helm Chart Version |
-|------------------------|------------------------------------|--------------------|
-| **v1.0.&ast;**         | 1.31, 1.30, 1.29, 1.28, 1.27, 1.26 | 1.0.*              |
-| **v0.1.0**             | 1.31, 1.30, 1.29, 1.28, 1.27, 1.26 | 0.1.*              |
-
+| alidns-webhook | Helm chart  | Kubernetes |
+|----------------|-------------|------------|
+| v1.1.0         | 1.1.0       | 1.34–1.37  |
+| v1.0.3         | 1.0.3       | 1.31–1.35  |
+| v1.0.0–v1.0.2  | 1.0.0–1.0.2 | 1.26–1.31  |
+| v0.1.0         | 0.1.0       | 1.26–1.31  |
 
 ## License
 

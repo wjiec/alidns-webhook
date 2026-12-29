@@ -4,110 +4,77 @@ on:
   pull_request:
     branches:
       - main
+  push:
+    branches:
+      - main
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   check-compatible:
+    name: Kubernetes ${{ matrix.kubernetes }}
     strategy:
+      fail-fast: false
       matrix:
-        node-image:
-          - kindest/node:v1.31.14@sha256:6f86cf509dbb42767b6e79debc3f2c32e4ee01386f0489b3b2be24b0a55aac2b
-          - kindest/node:v1.32.11@sha256:5fc52d52a7b9574015299724bd68f183702956aa4a2116ae75a63cb574b35af8
-          - kindest/node:v1.33.7@sha256:d26ef333bdb2cbe9862a0f7c3803ecc7b4303d8cea8e814b481b09949d353040
-          - kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48
-          - kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
+        # https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0
+        include:
+          - kubernetes: v1.34.11
+            digest: sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d
+          - kubernetes: v1.35.8
+            digest: sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+          - kubernetes: v1.36.4
+            digest: sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+          - kubernetes: v1.37.0
+            digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+        uses: actions/checkout@v7
 
       - name: Create kind cluster
-        id: kind
-        uses: helm/kind-action@v1
+        uses: helm/kind-action@v1.15.2
         with:
-          node_image: ${{ matrix.node-image }}
-          registry: true
-          registry_name: my-registry
-          registry_port: 5001
-          registry_enable_delete: true
+          version: v0.33.0
+          cluster_name: alidns
+          node_image: kindest/node:${{ matrix.kubernetes }}@${{ matrix.digest }}
+          kubectl_version: ${{ matrix.kubernetes }}
 
-      - name: Verify kind installation
+      - name: Build and load webhook image
         run: |
-          kubectl cluster-info
+          docker build -t alidns-webhook:ci .
+          kind load docker-image alidns-webhook:ci --name alidns
 
-      - name: Set up Docker Buildx
-        id: builder
-        uses: docker/setup-buildx-action@v3
+      - name: Set up Helm
+        uses: azure/setup-helm@v5
         with:
-          driver: docker-container
-          driver-opts: network=kind
-          buildkitd-config-inline: |
-            [registry."my-registry:5000"]
-              http = true
-
-      - name: Build webhook
-        id: build
-        env:
-          BUILDER_NAME: ${{ steps.builder.outputs.name }}
-          LOCAL_REGISTRY: ${{ steps.kind.outputs.LOCAL_REGISTRY }}
-        run: |
-          IMAGE_TAG=$(openssl rand -hex 4)
-          IMAGE_REPOSITORY="${LOCAL_REGISTRY}/alidns-webhook"
-
-          # BuildKit uses the container port; nodes use the host port from LOCAL_REGISTRY.
-          docker buildx build --builder "$BUILDER_NAME" \
-            --tag "my-registry:5000/alidns-webhook:$IMAGE_TAG" --push .
-
-          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
-          echo "IMAGE_REPOSITORY=$IMAGE_REPOSITORY" >> "$GITHUB_OUTPUT"
-
-      - name: Install helm
-        run: |
-          curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
-
-      - name: Verify helm installation
-        run: |
-          helm version
+          version: v4.3.3
 
       - name: Install cert-manager
         run: |
-          helm upgrade cert-manager cert-manager --install \
-            --repo https://charts.jetstack.io \
-            --set crds.enabled=true \
-            --namespace cert-manager --create-namespace
+          helm install cert-manager oci://quay.io/jetstack/charts/cert-manager \
+            --version v1.22.0 --set crds.enabled=true \
+            --namespace cert-manager --create-namespace --wait
 
-      - name: Wait for cert-manager to be ready
+      - name: Install and verify webhook
         run: |
-          kubectl wait --namespace cert-manager --for=condition=available --timeout=300s deployment/cert-manager
-          kubectl wait --namespace cert-manager --for=condition=available --timeout=300s deployment/cert-manager-webhook
-          kubectl wait --namespace cert-manager --for=condition=available --timeout=300s deployment/cert-manager-cainjector
-
-      - name: Install webhook
-        run: |
-          helm upgrade --install alidns-webhook alidns-webhook \
-            --repo https://wjiec.github.io/alidns-webhook \
-            --namespace cert-manager --create-namespace \
+          helm install alidns-webhook ./charts/alidns-webhook \
+            --namespace cert-manager --wait \
             --set groupName=acme.yourcompany.com \
-            --set image.repository=${{ steps.build.outputs.IMAGE_REPOSITORY }} \
-            --set image.tag=${{ steps.build.outputs.IMAGE_TAG }}
+            --set image.repository=alidns-webhook --set image.tag=ci --set image.pullPolicy=Never
+          kubectl wait --for=condition=Available --timeout=300s apiservice/v1alpha1.acme.yourcompany.com
+          kubectl get --raw /apis/acme.yourcompany.com/v1alpha1 | jq -e 'any(.resources[]; .name == "alidns")'
 
-      - name: Wait for webhook to be ready
-        run: |
-          kubectl wait --namespace cert-manager --for=condition=available --timeout=300s deployment/alidns-webhook
-
-      - name: Create ClusterIssuer
-        id: cluster-issuer
+      - name: Issue a certificate with Let's Encrypt staging
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           WEBHOOK_ACCESS_KEY_ID: ${{ secrets.WEBHOOK_ACCESS_KEY_ID }}
           WEBHOOK_ACCESS_KEY_SECRET: ${{ secrets.WEBHOOK_ACCESS_KEY_SECRET }}
+          WEBHOOK_DOMAIN_NAME: ${{ secrets.WEBHOOK_DOMAIN_NAME }}
         run: |
+          : "${WEBHOOK_ACCESS_KEY_ID:?}" "${WEBHOOK_ACCESS_KEY_SECRET:?}" "${WEBHOOK_DOMAIN_NAME:?}"
           kubectl apply -f - <<EOF
           apiVersion: v1
           kind: Secret
@@ -140,15 +107,8 @@ jobs:
                           name: alidns-secret
                           key: access-key-secret
           EOF
-
-      - name: Wait for ClusterIssuer to be ready
-        run: |
           kubectl wait --for=condition=ready --timeout=300s clusterissuer/example-acme
 
-      - name: Create certificate
-        env:
-          WEBHOOK_DOMAIN_NAME: ${{ secrets.WEBHOOK_DOMAIN_NAME }}
-        run: |
           RANDOM_SUB_DOMAIN=$(openssl rand -hex 6)
           kubectl apply -f - <<EOF
           apiVersion: cert-manager.io/v1
@@ -164,9 +124,6 @@ jobs:
               name: example-acme
               kind: ClusterIssuer
           EOF
-
-      - name: Wait for certificate to be ready
-        run: |
           kubectl wait --for=condition=ready --timeout=650s certificate/random-cert
 
   compatible-ok:
@@ -178,6 +135,4 @@ jobs:
       - name: Report job result
         env:
           COMPATIBLE_BUILD_RESULT: ${{ needs.check-compatible.result }}
-        run: |
-          if [[ $COMPATIBLE_BUILD_RESULT == "success" ]]; then exit 0; fi
-          exit 1
+        run: test "$COMPATIBLE_BUILD_RESULT" = success
