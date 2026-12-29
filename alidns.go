@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	DNSRecordType = "TXT"
-	ExactSearch   = "EXACT"
+	DNSRecordType     = "TXT"
+	CombinationSearch = "COMBINATION"
 )
 
 // AliSolver implements the provider-specific logic needed to
@@ -210,12 +210,16 @@ type AliDNS struct {
 }
 
 // challengeID looks up a single challenge. Other challenges can share the RR.
-func (dns *AliDNS) challengeID(zone, rr, value string) (string, error) {
+func (dns *AliDNS) findTXTRecordID(zone, rr, value string) (string, error) {
 	req := new(alidns.DescribeDomainRecordsRequest)
 	req.SetDomainName(util.UnFqdn(zone))
-	// EXACT uses KeyWord and ignores TypeKeyWord. Check the type locally.
-	req.SetKeyWord(rr)
-	req.SetSearchMode(ExactSearch)
+	// COMBINATION narrows the server response to this RR, type, and value.
+	// AliDNS value matching is case-insensitive, so keep the exact local check
+	// and pagination to avoid selecting a case variant from an earlier page.
+	req.SetSearchMode(CombinationSearch)
+	req.SetRRKeyWord(rr)
+	req.SetType(DNSRecordType)
+	req.SetValueKeyWord(value)
 
 	var seen int64
 	for page := int64(1); ; page++ {
@@ -257,7 +261,7 @@ func (dns *AliDNS) AddRecord(fqdn, zone, value string) error {
 	if err != nil {
 		return err
 	}
-	id, err := dns.challengeID(zone, rr, value)
+	id, err := dns.findTXTRecordID(zone, rr, value)
 	if err != nil || id != "" {
 		return err
 	}
@@ -277,7 +281,7 @@ func (dns *AliDNS) DeleteRecord(fqdn, zone, value string) error {
 	if err != nil {
 		return err
 	}
-	id, err := dns.challengeID(zone, rr, value)
+	id, err := dns.findTXTRecordID(zone, rr, value)
 	if err != nil || id == "" {
 		return err
 	}

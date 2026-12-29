@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io"
 	"os"
+	"strings"
 	"testing"
 
 	alidns "github.com/alibabacloud-go/alidns-20150109/v4/client"
@@ -112,15 +113,26 @@ type fakeRecords struct {
 
 func (f *fakeRecords) DescribeDomainRecords(req *alidns.DescribeDomainRecordsRequest) (*alidns.DescribeDomainRecordsResponse, error) {
 	assert.Equal(f.t, "example.test", tea.StringValue(req.DomainName))
-	assert.Equal(f.t, "_acme-challenge", tea.StringValue(req.KeyWord))
-	assert.Equal(f.t, "EXACT", tea.StringValue(req.SearchMode))
+	assert.Equal(f.t, "_acme-challenge", tea.StringValue(req.RRKeyWord))
+	assert.Equal(f.t, DNSRecordType, tea.StringValue(req.Type))
+	assert.Equal(f.t, "target", tea.StringValue(req.ValueKeyWord))
+	assert.Equal(f.t, CombinationSearch, tea.StringValue(req.SearchMode))
+	var matches []*alidns.DescribeDomainRecordsResponseBodyDomainRecordsRecord
+	for _, record := range f.records {
+		if record != nil && record.RR != nil && record.Type != nil && record.Value != nil &&
+			strings.EqualFold(*record.RR, tea.StringValue(req.RRKeyWord)) &&
+			*record.Type == tea.StringValue(req.Type) &&
+			strings.EqualFold(*record.Value, tea.StringValue(req.ValueKeyWord)) {
+			matches = append(matches, record)
+		}
+	}
 	body := new(alidns.DescribeDomainRecordsResponseBody)
-	body.SetTotalCount(int64(len(f.records)))
-	// Return one record per page, including unrelated results.
+	body.SetTotalCount(int64(len(matches)))
+	// Simulate case-insensitive COMBINATION matching and one result per page.
 	i := *req.PageNumber - 1
-	if i < *body.TotalCount {
+	if i < int64(len(matches)) {
 		body.DomainRecords = new(alidns.DescribeDomainRecordsResponseBodyDomainRecords)
-		body.DomainRecords.Record = f.records[i : i+1]
+		body.DomainRecords.Record = matches[i : i+1]
 	}
 	return &alidns.DescribeDomainRecordsResponse{Body: body}, nil
 }
@@ -148,17 +160,28 @@ func TestAliDNS_SharedTXT(t *testing.T) {
 	const fqdn = rr + "." + zone
 	type record = alidns.DescribeDomainRecordsResponseBodyDomainRecordsRecord
 	other := []*record{
-		new(record).SetRR(rr).SetType("TXT").SetValue("other").SetRecordId("1"),
-		new(record).SetRR("different").SetType("TXT").SetValue("target").SetRecordId("2"),
-		new(record).SetRR(rr).SetType("CNAME").SetValue("target").SetRecordId("3"),
+		new(record).SetRR(rr).SetType("TXT").SetValue("TARGET").SetRecordId("id-case-variant"),
+		new(record).SetRR("different").SetType("TXT").SetValue("target").SetRecordId("id-other-rr"),
+		new(record).SetRR(rr).SetType("CNAME").SetValue("target").SetRecordId("id-other-type"),
+		new(record).SetRR(rr).SetType("TXT").SetValue("other").SetRecordId("id-other-value"),
 	}
 	client := &fakeRecords{t: t, records: append([]*record(nil), other...)}
 	dns := &AliDNS{cli: client}
 	assert.NoError(t, dns.AddRecord(fqdn, zone, "target"))
 	assert.NoError(t, dns.AddRecord(fqdn, zone, "target"))
 	assert.Len(t, client.records, len(other)+1)
+	assert.Equal(t, "id-case-variant", tea.StringValue(client.records[0].RecordId))
+	assert.Equal(t, "added", tea.StringValue(client.records[len(other)].RecordId))
 	assert.NoError(t, dns.DeleteRecord(fqdn, zone, "target"))
-	assert.Equal(t, other, client.records)
+	assert.Equal(t, []string{"id-case-variant", "id-other-rr", "id-other-type", "id-other-value"}, recordIDs(client.records))
 	assert.NoError(t, dns.DeleteRecord(fqdn, zone, "target"))
-	assert.Equal(t, other, client.records)
+	assert.Equal(t, recordIDs(other), recordIDs(client.records))
+}
+
+func recordIDs(records []*alidns.DescribeDomainRecordsResponseBodyDomainRecordsRecord) []string {
+	ids := make([]string, 0, len(records))
+	for _, record := range records {
+		ids = append(ids, tea.StringValue(record.RecordId))
+	}
+	return ids
 }
