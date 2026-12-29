@@ -11,6 +11,11 @@ alidns-webhook is a generic ACME solver for [cert-manager](https://github.com/ce
 
 ### Quick start
 
+The solver needs `alidns:DescribeDomainRecords`, `alidns:AddDomainRecord` and
+`alidns:DeleteDomainRecord` for challenge records. If you use a custom RAM
+policy, check the single-record delete permission before upgrading. The solver
+no longer uses `UpdateDomainRecord` or `DeleteSubDomainRecords`.
+
 This tutorial will detail how to configure and install the webhook to your cluster with alidns.
 
 
